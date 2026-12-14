@@ -3051,7 +3051,7 @@ async function generatePDF(d) {
         '<label id="shkodraOpt"><input type="checkbox" id="shkodraAutoDesc"> Shto edhe përshkrimin e produktit në dokument</label>' +
         '<div id="shkodraCount" style="padding:6px 12px;font-size:12px;color:#666;"></div>' +
         '<div id="shkodraList" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;"></div>' +
-        '<button id="shkodraDone" type="button">✓ Gata</button>' +
+        '<button id="shkodraDone" type="button">✓ Gati</button>' +
       '</div>' +
       '<div id="shkodraToast"></div>';
     document.body.appendChild(modal);
@@ -3198,7 +3198,7 @@ async function generatePDF(d) {
   function updateDone() {
     const b = document.getElementById('shkodraDone'); if (!b) return;
     const n = Object.keys(cartQty()).length;
-    b.textContent = n ? '✓ Gata · ' + n + (n === 1 ? ' artikull' : ' artikuj') + ' në dokument' : '✓ Gata';
+    b.textContent = n ? '✓ Gati · ' + n + (n === 1 ? ' artikull' : ' artikuj') + ' në dokument' : '✓ Gati';
   }
   function renderResults(q) {
     const list = document.getElementById('shkodraList');
