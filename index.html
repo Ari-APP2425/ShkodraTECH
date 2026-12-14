@@ -2196,6 +2196,23 @@ function hasMontimRow() {
     return MONTIM_RE.test(v);
   });
 }
+// ── HDD -> nëse në preventiv s'ka HDD, shënimi e përmend si të papërfshirë ──
+function hasHddRow() {
+  return [...document.querySelectorAll('#itemsBody .item-row')].some(row => {
+    const rid = row.id.replace('row-', '');
+    if (document.getElementById('type-' + rid)?.value === 'HDD') return true;
+    const v = (document.getElementById('desc-' + rid)?.value || '').toLowerCase();
+    // te regjistruesit/kamerat "HDD" në emër nuk do të thotë se disku përfshihet
+    if (/nvr|dvr|xvr|kamer|camera/.test(v)) return /(\+|\bme )\s*(\d+ ?tb )?(hdd|hard ?disk)/.test(v);
+    return !/\bpa (hdd|hard)/.test(v) && /\bhdd\b|hard ?disk|skyhawk|wd ?purple/.test(v);
+  });
+}
+function syncHddNote(text) {
+  const BASE = 'për realizimin e instalimit, përfshirë ';
+  const HDD = 'HDD (hard disku) për regjistrim, ';
+  const clean = text.split(BASE + HDD).join(BASE);
+  return hasHddRow() ? clean : clean.split(BASE).join(BASE + HDD);
+}
 function syncMontimNote() {
   const has = hasMontimRow();
   montimState = has;
@@ -2210,9 +2227,14 @@ function syncMontimNote() {
   const v = ta.value;
   const nv = has ? v.split(FULL1).join(SHORT1).split(FULL2).join(SHORT2)
                  : v.split(SHORT1).join(FULL1).split(SHORT2).join(FULL2);
-  if (nv !== v) ta.value = nv;
+  const out = syncHddNote(nv);
+  if (out !== v) ta.value = out;
   montimRemovedNote = null;
 }
+// Kur shkruan vetë përshkrimin e një rreshti
+document.addEventListener('input', e => {
+  if (e.target.id && e.target.id.startsWith('desc-')) syncMontimNote();
+});
 // Pas klikimit të butonave IP / AN / ✕ rregullo shënimin sipas rreshtave aktualë
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('.btn-shenime-tpl')) setTimeout(syncMontimNote, 0);
@@ -2553,7 +2575,7 @@ async function generatePDF(d) {
   const PROJECT_ID = 'shkodratech-ec8c0';
   const COLLECTION = 'products';
   const SITE_CURRENCY = 'EUR';          // monedha e çmimeve në shkodratech.al: 'EUR' ose 'ALL'
-  const CACHE_KEY = 'shkodra_products_cache_v4';
+  const CACHE_KEY = 'shkodra_products_cache_v5';
   const SYM = { ALL: 'L', EUR: '€', USD: '$' };
   const MAX_RESULTS = 1000;
   const FB_VER = '10.12.2';
@@ -2629,11 +2651,15 @@ async function generatePDF(d) {
     for (const t of sources) {
       const x = String(t || '').toLowerCase();
       if (/wi-?fi|wireless|\b4g\b|solar/.test(x)) return 'Kamera WiFi / 4G';
-      if (/analog|turbo ?hd|hdcvi|hdtvi|\btvi\b|\bahd\b|\bcvi\b|[24] ?in ?1|ds-2ce|\bhac-|cvbs/.test(x)) return 'Kamera Analoge';
+      if (/analog|turbo ?hd|hdcvi|hdtvi|\btvi\b|\bahd\b|\bcvi\b|[24] ?in ?1|ds-2ce|\bhac-|cvbs|coax|koaksial/.test(x)) return 'Kamera Analoge';
       if (/\bip\b|\bpoe\b|\bipc|ds-2cd|ds-2de|onvif/.test(x)) return 'Kamera IP';
     }
     return '';
   }
+
+  // Nëse një kamerë del në grupin e gabuar, shtoje këtu: 'kodi ose emri i saktë': 'Kamera Analoge' / 'Kamera IP'
+  const CAMERA_FIX = {
+  };
 
   // ── Firestore REST -> objekt JS (fallback) ────────────────────────────
   function parseValue(v) {
@@ -2780,11 +2806,30 @@ async function generatePDF(d) {
     const image = findImage(p, 0);
     const desc = findDesc(p, name);
     const specs = cleanDesc(descText(pick(p, ['specs', 'specifications', 'features']), 0), name);
-    const group = category ? pretty(category) : type;
+    let group = category ? pretty(category) : type;
     let kind = sub ? pretty(sub) : '';
-    if (/kam|cam/i.test(category || type) && !/aksesor|accessor/i.test(category)) {
+    let guessed = false;
+    // Aksesorët që kanë fjalën "kamera" në emër nuk janë kamera
+    const accessory = /aksesor|accessor/i.test(category + ' ' + sub) ||
+      /^\s*(mbajt|kabll|kabell|ushqyes|adapt|kuti|konektor|mbulese|mbulesë)/i.test(name);
+    const isCam = !accessory && (/^Kamera/.test(type) || (/kam|cam/i.test(category + ' ' + sub) && (type === 'Të tjera' || type === sub || type === category)));
+    if (isCam) {
       const tech = pick(p, ['technology', 'teknologjia', 'lloji', 'type', 'tipi']);
-      kind = cameraKind([sub + ' ' + descText(tech, 0), name, desc + ' ' + specs]) || kind || 'Kamera të tjera';
+      const found = CAMERA_FIX[String(pick(p, CODE_KEYS))] || CAMERA_FIX[name] ||
+        cameraKind([sub + ' ' + descText(tech, 0), name, desc + ' ' + specs, category]);
+      guessed = !found;
+      kind = found || 'Kamera IP';
+      group = kind;                       // pa grupin e përgjithshëm "Kamera"
+    } else if (accessory && /^Kamera/.test(type)) {
+      type = 'Aksesorë';
+      if (!category) group = type;
+    }
+    // XVR, NVR, HDD, aksesorët etj. nuk qëndrojnë nën një grup "Kamera"
+    if (!isCam && /^(kamera|kamerat|cameras?)$/i.test(category)) {
+      group = accessory ? 'Aksesorë' : (type !== category ? type : 'Të tjera');
+      if (accessory) type = 'Aksesorë';
+      if (/^kamera/i.test(kind)) kind = '';
+      if (!kind) kind = group;
     }
     if (!kind) kind = category && type !== 'Të tjera' && type.toLowerCase() !== category.toLowerCase() ? type : group;
     return {
@@ -2794,6 +2839,7 @@ async function generatePDF(d) {
       sub: sub,
       brand: brand,
       type: kind,
+      guessed: guessed,
       group: group,
       specs: specs && specs !== desc ? specs : '',
       image: image,
@@ -3313,6 +3359,7 @@ async function generatePDF(d) {
           '<div style="flex:1;min-width:0;">' +
             '<div class="nm">' + esc(p.name) + '</div>' +
             '<div>' +
+              (p.guessed ? '<span class="sk-tag sk-code">⚠ kontrollo llojin</span>' : '') +
               (p.brand ? '<span class="sk-tag">' + esc(p.brand) + '</span>' : '') +
               (p.code ? '<span class="sk-tag sk-code">Kodi: ' + esc(p.code) + '</span>' : '') +
             '</div>' +
