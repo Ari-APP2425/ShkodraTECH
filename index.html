@@ -2553,7 +2553,7 @@ async function generatePDF(d) {
   const PROJECT_ID = 'shkodratech-ec8c0';
   const COLLECTION = 'products';
   const SITE_CURRENCY = 'EUR';          // monedha e çmimeve në shkodratech.al: 'EUR' ose 'ALL'
-  const CACHE_KEY = 'shkodra_products_cache_v3';
+  const CACHE_KEY = 'shkodra_products_cache_v4';
   const SYM = { ALL: 'L', EUR: '€', USD: '$' };
   const MAX_RESULTS = 1000;
   const FB_VER = '10.12.2';
@@ -2566,7 +2566,7 @@ async function generatePDF(d) {
   let lastFetch = 0;
   let lastStats = null;
   let lastNoPriceKeys = [];
-  let fBrand = '', fType = '';   // filtrat aktivë (mbahen sa është hapur aplikacioni)
+  let fBrand = '', fType = '', fGroup = '';   // filtrat aktivë (mbahen sa është hapur aplikacioni)
 
   // ── Marka dhe lloji i pajisjes (zbulim automatik nga emri) ───────────
   const KNOWN_BRANDS = [
@@ -2604,8 +2604,8 @@ async function generatePDF(d) {
     }
     if (camWord) {
       if (/wi-?fi|\b4g\b|solar|bateri|battery/.test(t)) return 'Kamera WiFi / 4G';
-      if (/analog|hdcvi|hdtvi|\btvi\b|\bahd\b|\bcvi\b|2 ?in ?1|4 ?in ?1|ds-2ce|\bhac-|cvbs/.test(t)) return 'Kamera Analoge';
-      if (/\bip\b|\bpoe\b|network|ipc|ds-2cd|ds-2de|ds-2cv|onvif|smart/.test(t)) return 'Kamera IP';
+      if (/analog|turbo ?hd|hdcvi|hdtvi|\btvi\b|\bahd\b|\bcvi\b|2 ?in ?1|4 ?in ?1|ds-2ce|\bhac-|cvbs/.test(t)) return 'Kamera Analoge';
+      if (/\bip\b|\bpoe\b|network|ipc|ds-2cd|ds-2de|ds-2cv|onvif/.test(t)) return 'Kamera IP';
       return 'Kamera';
     }
     if (/\bhdd\b|hard ?disk|\bssd\b|skyhawk|\bpurple\b|\bwd\d/.test(t) || /seagate|western digital/.test(t)) return 'HDD';
@@ -2620,6 +2620,19 @@ async function generatePDF(d) {
   }
   function detectType(name, sub, category) {
     return detectTypeOnce(name + ' ' + sub) || detectTypeOnce(name + ' ' + sub + ' ' + category) || 'Të tjera';
+  }
+
+  // ── Kategoria si në faqe + nënkategoria ──────────────────────────────
+  const pretty = t => { t = String(t || '').replace(/[_-]+/g, ' ').trim(); return t.length <= 3 ? t.toUpperCase() : t.charAt(0).toUpperCase() + t.slice(1); };
+  // Kamerat ndahen në IP / Analoge / WiFi: së pari nga fushat e faqes, pastaj emri, pastaj përshkrimi.
+  function cameraKind(sources) {
+    for (const t of sources) {
+      const x = String(t || '').toLowerCase();
+      if (/wi-?fi|wireless|\b4g\b|solar/.test(x)) return 'Kamera WiFi / 4G';
+      if (/analog|turbo ?hd|hdcvi|hdtvi|\btvi\b|\bahd\b|\bcvi\b|[24] ?in ?1|ds-2ce|\bhac-|cvbs/.test(x)) return 'Kamera Analoge';
+      if (/\bip\b|\bpoe\b|\bipc|ds-2cd|ds-2de|onvif/.test(x)) return 'Kamera IP';
+    }
+    return '';
   }
 
   // ── Firestore REST -> objekt JS (fallback) ────────────────────────────
@@ -2766,13 +2779,23 @@ async function generatePDF(d) {
     const pr = findPrice(p, 0, '');
     const image = findImage(p, 0);
     const desc = findDesc(p, name);
+    const specs = cleanDesc(descText(pick(p, ['specs', 'specifications', 'features']), 0), name);
+    const group = category ? pretty(category) : type;
+    let kind = sub ? pretty(sub) : '';
+    if (/kam|cam/i.test(category || type) && !/aksesor|accessor/i.test(category)) {
+      const tech = pick(p, ['technology', 'teknologjia', 'lloji', 'type', 'tipi']);
+      kind = cameraKind([sub + ' ' + descText(tech, 0), name, desc + ' ' + specs]) || kind || 'Kamera të tjera';
+    }
+    if (!kind) kind = category && type !== 'Të tjera' && type.toLowerCase() !== category.toLowerCase() ? type : group;
     return {
       id: p.id,
       name: name,
       category: category,
       sub: sub,
       brand: brand,
-      type: type,
+      type: kind,
+      group: group,
+      specs: specs && specs !== desc ? specs : '',
       image: image,
       desc: desc,
       price: pr ? pr.v : 0,
@@ -2879,7 +2902,7 @@ async function generatePDF(d) {
   };
   const PRESETS = [];
   Object.keys(PRESET_DEF).forEach(g => PRESET_DEF[g].forEach(([name, price, unit], i) => PRESETS.push({
-    id: 'preset-' + g + '-' + i, name: name, category: '', sub: '', brand: PRESET_BRAND, type: g, price: price, currency: 'ALL',
+    id: 'preset-' + g + '-' + i, name: name, category: '', sub: '', brand: PRESET_BRAND, type: g, group: g, price: price, currency: 'ALL',
     unit: unit, preset: true, hidden: false, code: '', hay: (name + ' ' + g + ' ' + PRESET_BRAND + ' ' + price).toLowerCase()
   })));
   function allProducts() { return PRESETS.concat(PRODUCTS); }
@@ -3064,13 +3087,23 @@ async function generatePDF(d) {
     document.getElementById('shkodraBack').addEventListener('click', () => {
       const q = document.getElementById('shkodraQ');
       if (q.value) { q.value = ''; renderResults(''); return; }
-      if (fType) { fType = ''; if (fMode === 'type') fBrand = ''; renderResults(''); return; }
+      if (fType) {
+        const subs = new Set(allProducts().filter(p => p.group === fGroup).map(p => p.type));
+        if (subs.size < 2) fGroup = '';
+        fType = ''; if (fMode === 'type') fBrand = ''; renderResults(''); return;
+      }
+      if (fGroup) { fGroup = ''; renderResults(''); return; }
       if (fBrand) { fBrand = ''; renderResults(''); return; }
       closeModal();
     });
     function nav(k, v) {
-      if (k === 'all') { fBrand = ''; fType = ''; }
-      if (k === 'mode') { fMode = v; fBrand = ''; fType = ''; }
+      if (k === 'all') { fBrand = ''; fType = ''; fGroup = ''; }
+      if (k === 'group') {
+        fGroup = v; fBrand = '';
+        const subs = [...new Set(allProducts().filter(p => p.group === v).map(p => p.type))];
+        fType = subs.length === 1 ? subs[0] : '';
+      }
+      if (k === 'mode') { fMode = v; fBrand = ''; fType = ''; fGroup = ''; }
       if (k === 'chip') { fBrand = v; }
       if (k === 'brand') { fBrand = v; fType = ''; }
       if (k === 'type') { fType = v; }
@@ -3089,7 +3122,7 @@ async function generatePDF(d) {
     });
     document.getElementById('shkodraCount').addEventListener('click', e => {
       if (e.target.id === 'shkodraClear') {
-        fBrand = fType = '';
+        fBrand = fType = fGroup = '';
         renderResults(document.getElementById('shkodraQ').value);
       }
     });
@@ -3153,7 +3186,7 @@ async function generatePDF(d) {
   const brandOf = p => p.brand || 'Pa markë';
   const ALLP = '*';   // fType='*' = "shfaq të gjitha" pa zgjedhur lloj
   function inScope(p) {
-    return (!fBrand || (p.brand || 'Pa markë') === fBrand) && (!fType || fType === ALLP || p.type === fType);
+    return (!fGroup || p.group === fGroup) && (!fBrand || (p.brand || 'Pa markë') === fBrand) && (!fType || fType === ALLP || p.type === fType);
   }
   function countBy(list, f) {
     const c = {}; list.forEach(p => { const v = f(p); c[v] = (c[v] || 0) + 1; });
@@ -3164,17 +3197,18 @@ async function generatePDF(d) {
   }
   function crumbs(searching) {
     if (searching) return '<div class="sk-crumbs"><b>Kërkim në të gjitha produktet</b></div>';
-    if (!fBrand && !fType) {
+    if (!fBrand && !fType && !fGroup) {
       const tab = (m, t) => '<button type="button" data-k="mode" data-v="' + m + '" class="' + (fMode === m ? 'cur' : '') + '">' + t + '</button>';
       return '<div class="sk-seg">' + tab('type', 'Kategoritë') + tab('brand', 'Markat') + '</div>';
     }
     let h = '<div class="sk-crumbs"><button type="button" data-k="all">' + (fMode === 'type' ? 'Kategoritë' : 'Markat') + '</button>';
     if (fMode === 'brand' && fBrand) h += '<span>›</span><button type="button" data-k="brand" data-v="' + esc(fBrand) + '" class="' + (!fType ? 'cur' : '') + '">' + esc(fBrand) + '</button>';
-    if (fType) h += '<span>›</span><button type="button" class="cur">' + esc(fType === ALLP ? 'Të gjitha produktet' : fType) + '</button>';
+    if (fGroup) h += '<span>›</span><button type="button" data-k="group" data-v="' + esc(fGroup) + '">' + esc(fGroup) + '</button>';
+    if (fType && !(fGroup && (fType === ALLP || fType === fGroup))) h += '<span>›</span><button type="button" class="cur">' + esc(fType === ALLP ? 'Të gjitha produktet' : fType) + '</button>';
     h += '</div>';
     // Brenda një kategorie: filtro sipas markës me një prekje
     if (fMode === 'type' && fType && fType !== ALLP) {
-      const brands = countBy(allProducts().filter(p => p.type === fType), brandOf);
+      const brands = countBy(allProducts().filter(p => p.type === fType && (!fGroup || p.group === fGroup)), brandOf);
       if (brands.length > 1) {
         const chip = (v, t) => '<button type="button" data-k="chip" data-v="' + esc(v) + '" class="sk-chip' + (fBrand === v ? ' on' : '') + '">' + t + '</button>';
         h += '<div class="sk-row">' + chip('', 'Të gjitha markat') + brands.map(([v, n]) => chip(v, esc(v) + '<i>' + n + '</i>')).join('') + '</div>';
@@ -3219,17 +3253,25 @@ async function generatePDF(d) {
     const info = '  ·  ' + statusText() + statsText();
 
     // Ekranet me kategori / marka — vetëm kur nuk kërkon
-    if (!searching && !fType && (fMode === 'type' || !fBrand)) {
+    if (!searching && !fType && !fGroup && (fMode === 'type' || !fBrand)) {
       if (!fBrand) {
         matches = [];
         count.textContent = POOL.length + ' produkte' + info;
         const all = '<div class="sk-tile all" data-nav="everything"><b>Të gjitha produktet</b><small>' + POOL.length + '</small></div>';
         list.innerHTML = fMode === 'type'
-          ? tiles(countBy(POOL, p => p.type).sort((x, y) => typeRank(x[0]) - typeRank(y[0])), 'type', all)
+          ? tiles(countBy(POOL, p => p.group), 'group', all)
           : tiles(countBy(POOL, brandOf), 'brand', all);
         updateDone();
         return;
       }
+    }
+    if (!searching && !fType && fGroup) {
+      matches = [];
+      count.textContent = scoped.length + ' produkte te ' + fGroup + info;
+      list.innerHTML = tiles(countBy(scoped, p => p.type).sort((x, y) => typeRank(x[0]) - typeRank(y[0])), 'type',
+        '<div class="sk-tile all" data-nav="type" data-v="*"><b>Të gjitha: ' + esc(fGroup) + '</b><small>' + scoped.length + '</small></div>');
+      updateDone();
+      return;
     }
     if (!searching && !fType && fMode === 'brand') {
       matches = [];
@@ -3252,7 +3294,7 @@ async function generatePDF(d) {
     all = all.slice().sort((a, b) => best[a.type] - best[b.type] || typeRank(a.type) - typeRank(b.type) ||
       a.type.localeCompare(b.type) || hit(a) - hit(b) || a.name.localeCompare(b.name));
     matches = all.slice(0, MAX_RESULTS);
-    const active = !searching && (fBrand || fType);
+    const active = !searching && (fBrand || fType || fGroup);
     count.innerHTML = esc((all.length > MAX_RESULTS
       ? 'Po shfaqen ' + MAX_RESULTS + ' nga ' + all.length + ' — shkruaj më shumë'
       : all.length + ' produkte') + info) +
@@ -3275,6 +3317,7 @@ async function generatePDF(d) {
               (p.code ? '<span class="sk-tag sk-code">Kodi: ' + esc(p.code) + '</span>' : '') +
             '</div>' +
             (p.desc ? '<div class="sk-desc">' + esc(p.desc) + '</div>' : '') +
+            (p.specs ? '<div class="sk-desc">' + esc(p.specs) + '</div>' : '') +
           '</div>' +
           '<div class="pr">' + esc(priceText(p)) + (cart[p.name] ? '<small>në dokument ×' + cart[p.name] + '</small>' : '') + '</div>' +
         '</div>' +
