@@ -2582,7 +2582,7 @@ async function generatePDF(d) {
   const PROJECT_ID = 'shkodratech-ec8c0';
   const COLLECTION = 'products';
   const SITE_CURRENCY = 'EUR';          // monedha e çmimeve në shkodratech.al: 'EUR' ose 'ALL'
-  const CACHE_KEY = 'shkodra_products_cache_v6';
+  const CACHE_KEY = 'shkodra_products_cache_v7';
   const SYM = { ALL: 'L', EUR: '€', USD: '$' };
   const MAX_RESULTS = 1000;
   const FB_VER = '10.12.2';
@@ -2595,7 +2595,7 @@ async function generatePDF(d) {
   let lastFetch = 0;
   let lastStats = null;
   let lastNoPriceKeys = [];
-  let fBrand = '', fType = '', fGroup = '', fMp = '';   // filtrat aktivë (mbahen sa është hapur aplikacioni)
+  let fBrand = '', fType = '', fGroup = '', fMp = '', fCh = '';   // filtrat aktivë (mbahen sa është hapur aplikacioni)
 
   // ── Marka dhe lloji i pajisjes (zbulim automatik nga emri) ───────────
   const KNOWN_BRANDS = [
@@ -2676,6 +2676,40 @@ async function generatePDF(d) {
       if (m) return m[1].replace(',', '.') + ' MP';
       if (/\b4k\b/i.test(x)) return '8 MP';
       if (/\b1080p\b/i.test(x)) return '2 MP';
+    }
+    return '';
+  }
+
+  // MP nga kodi i modelit kur s'shkruhet në emër (Dahua / Hikvision)
+  function mpFromModel(t) {
+    const x = String(t || '').toUpperCase();
+    if (/\b3K\b/.test(x)) return '5 MP';
+    let m = x.match(/(?:HAC|IPC)-[A-Z]{1,8}\d([2458])\d\d(?!\d)/) || x.match(/HAC-B\dA([25])1(?!\d)/);
+    if (m) return m[1] + ' MP';
+    m = x.match(/DS-2CD\d\d([2468])\d|DS-2CD\d\d(5)\d/);
+    if (m) return (m[1] || m[2]) + ' MP';
+    m = x.match(/DS-2CE\d\d([DHKU])\dT/);
+    if (m) return { D: '2 MP', H: '5 MP', K: '5 MP', U: '8 MP' }[m[1]];
+    return '';
+  }
+  // Numri i kanaleve te DVR / NVR / XVR: nga teksti ose nga kodi i modelit
+  function detectCh(sources) {
+    for (const t of sources) {
+      const x = String(t || '').toUpperCase();
+      const m = x.match(/(?:^|[^\d])(4|8|16|32|64)\s*-?\s*(?:CH(?![A-Z])|KANAL|CHANNEL|KANALE)/) ||
+        x.match(/(?:XVR|NVR|DVR)[A-Z]*\d[A-Z\d](04|08|16|32|64)/) ||
+        x.match(/DS-[79]\d(04|08|16|32|64)/);
+      if (m) return Number(m[1]) + 'CH';
+    }
+    return '';
+  }
+  // MP maksimale që mbështet regjistruesi (p.sh. "5MP/4MP/1080p" → 5 MP)
+  function recorderMp(sources) {
+    for (const t of sources) {
+      const x = String(t || '');
+      const all = (x.match(/\d{1,2}\s*MP(?![a-z])/gi) || []).map(v => parseInt(v, 10));
+      if (/\b4k\b/i.test(x)) all.push(8);
+      if (all.length) return Math.max(...all) + ' MP';
     }
     return '';
   }
@@ -2829,8 +2863,11 @@ async function generatePDF(d) {
     let kind = sub ? pretty(sub) : '';
     let guessed = false;
     // Aksesorët që kanë fjalën "kamera" në emër nuk janë kamera
-    const accessory = /aksesor|accessor/i.test(category + ' ' + sub) ||
-      /^\s*(mbajt|kabll|kabell|ushqyes|adapt|kuti|konektor|mbulese|mbulesë)/i.test(name);
+    // Regjistruesit dhe kamerat njihen nga emri edhe kur në faqe janë futur te "Aksesorë"
+    const nameType = detectTypeOnce(name);
+    const isRec = /^(XVR|NVR|DVR)$/.test(nameType);
+    const accWord = /^\s*(mbajt|kabll|kabell|ushqyes|adapt|kuti|konektor|mbulese|mbulesë)|bracket|junction|\bbox\b|holder|mbajt[eë]s/i.test(name);
+    const accessory = accWord || (!isRec && !/^Kamera/.test(nameType) && /aksesor|accessor/i.test(category + ' ' + sub));
     const isCam = !accessory && (/^Kamera/.test(type) || (/kam|cam/i.test(category + ' ' + sub) && (type === 'Të tjera' || type === sub || type === category)));
     if (isCam) {
       const tech = pick(p, ['technology', 'teknologjia', 'lloji', 'type', 'tipi']);
@@ -2851,6 +2888,12 @@ async function generatePDF(d) {
       if (!kind) kind = group;
     }
     if (!kind) kind = category && type !== 'Të tjera' && type.toLowerCase() !== category.toLowerCase() ? type : group;
+    if (isRec && !accWord) {
+      kind = nameType;
+      if (!category || /aksesor|accessor|kamer|camera/i.test(category)) group = nameType;
+    } else if (isCam && /aksesor|accessor/i.test(category + ' ' + sub)) {
+      group = kind;
+    }
     return {
       id: p.id,
       name: name,
@@ -2858,7 +2901,9 @@ async function generatePDF(d) {
       sub: sub,
       brand: brand,
       type: kind,
-      mp: /^Kamera/.test(kind) ? detectMp([name, desc, specs]) : '',
+      mp: /^Kamera/.test(kind) ? (detectMp([name]) || mpFromModel(name + ' ' + pick(p, CODE_KEYS)) || detectMp([desc, specs]))
+        : /^(XVR|NVR|DVR)$/.test(kind) ? recorderMp([name, desc + ' ' + specs]) : '',
+      ch: /^(XVR|NVR|DVR)$/.test(kind) ? detectCh([name, String(pick(p, CODE_KEYS)), desc, specs]) : '',
       guessed: guessed,
       group: group,
       specs: specs && specs !== desc ? specs : '',
@@ -3140,7 +3185,7 @@ async function generatePDF(d) {
         '<label id="shkodraOpt"><input type="checkbox" id="shkodraAutoDesc"> Shto edhe përshkrimin e produktit në dokument</label>' +
         '<div id="shkodraCount" style="padding:6px 12px;font-size:12px;color:#666;"></div>' +
         '<div id="shkodraList" style="flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;"></div>' +
-        '<button id="shkodraDone" type="button">✓ Gata</button>' +
+        '<button id="shkodraDone" type="button">✓ Gati</button>' +
       '</div>' +
       '<div id="shkodraToast"></div>';
     document.body.appendChild(modal);
@@ -3164,7 +3209,7 @@ async function generatePDF(d) {
       closeModal();
     });
     function nav(k, v) {
-      fMp = k === 'mp' ? v : '';
+      if (k === 'mp') fMp = v; else if (k === 'ch') { fCh = v; fMp = ''; } else if (k === 'chip') { fMp = ''; fCh = ''; } else { fMp = ''; fCh = ''; }
       if (k === 'all') { fBrand = ''; fType = ''; fGroup = ''; }
       if (k === 'group') {
         fGroup = v; fBrand = '';
@@ -3190,7 +3235,7 @@ async function generatePDF(d) {
     });
     document.getElementById('shkodraCount').addEventListener('click', e => {
       if (e.target.id === 'shkodraClear') {
-        fBrand = fType = fGroup = fMp = '';
+        fBrand = fType = fGroup = fMp = fCh = '';
         renderResults(document.getElementById('shkodraQ').value);
       }
     });
@@ -3254,7 +3299,7 @@ async function generatePDF(d) {
   const brandOf = p => p.brand || 'Pa markë';
   const ALLP = '*';   // fType='*' = "shfaq të gjitha" pa zgjedhur lloj
   function inScope(p) {
-    return (!fGroup || p.group === fGroup) && (!fBrand || (p.brand || 'Pa markë') === fBrand) && (!fType || fType === ALLP || p.type === fType) && (!fMp || (p.mp || 'Pa MP') === fMp);
+    return (!fGroup || p.group === fGroup) && (!fBrand || (p.brand || 'Pa markë') === fBrand) && (!fType || fType === ALLP || p.type === fType) && (!fMp || (p.mp || 'Pa MP') === fMp) && (!fCh || (p.ch || 'Pa kanale') === fCh);
   }
   function countBy(list, f) {
     const c = {}; list.forEach(p => { const v = f(p); c[v] = (c[v] || 0) + 1; });
@@ -3282,9 +3327,19 @@ async function generatePDF(d) {
         h += '<div class="sk-row">' + chip('', 'Të gjitha markat') + brands.map(([v, n]) => chip(v, esc(v) + '<i>' + n + '</i>')).join('') + '</div>';
       }
     }
-    // Te kamerat: filtro sipas megapikselëve (brenda markës së zgjedhur)
-    if (/^Kamera/.test(fType)) {
-      const mps = countBy(allProducts().filter(p => p.type === fType && (!fGroup || p.group === fGroup) && (!fBrand || brandOf(p) === fBrand)), p => p.mp || 'Pa MP')
+    // Te DVR / NVR / XVR: filtro sipas kanaleve
+    const isRecType = /^(XVR|NVR|DVR)$/.test(fType);
+    if (isRecType) {
+      const chs = countBy(allProducts().filter(p => p.type === fType && (!fGroup || p.group === fGroup) && (!fBrand || brandOf(p) === fBrand)), p => p.ch || 'Pa kanale')
+        .sort((a, b) => (parseInt(a[0], 10) || 999) - (parseInt(b[0], 10) || 999));
+      if (chs.length > 1 || fCh) {
+        const chip = (v, t) => '<button type="button" data-k="ch" data-v="' + esc(v) + '" class="sk-chip' + (fCh === v ? ' on' : '') + '">' + t + '</button>';
+        h += '<div class="sk-row">' + chip('', 'Të gjitha kanalet') + chs.map(([v, n]) => chip(v, esc(v) + '<i>' + n + '</i>')).join('') + '</div>';
+      }
+    }
+    // Te kamerat dhe regjistruesit: filtro sipas megapikselëve
+    if (/^Kamera/.test(fType) || isRecType) {
+      const mps = countBy(allProducts().filter(p => p.type === fType && (!fGroup || p.group === fGroup) && (!fBrand || brandOf(p) === fBrand) && (!fCh || (p.ch || 'Pa kanale') === fCh)), p => p.mp || 'Pa MP')
         .sort((a, b) => (parseFloat(a[0]) || 999) - (parseFloat(b[0]) || 999));
       if (mps.length > 1 || fMp) {
         const chip = (v, t) => '<button type="button" data-k="mp" data-v="' + esc(v) + '" class="sk-chip' + (fMp === v ? ' on' : '') + '">' + t + '</button>';
@@ -3309,7 +3364,7 @@ async function generatePDF(d) {
   function updateDone() {
     const b = document.getElementById('shkodraDone'); if (!b) return;
     const n = Object.keys(cartQty()).length;
-    b.textContent = n ? '✓ Gata · ' + n + (n === 1 ? ' artikull' : ' artikuj') + ' në dokument' : '✓ Gata';
+    b.textContent = n ? '✓ Gati · ' + n + (n === 1 ? ' artikull' : ' artikuj') + ' në dokument' : '✓ Gati';
   }
   function renderResults(q) {
     const list = document.getElementById('shkodraList');
@@ -3371,7 +3426,7 @@ async function generatePDF(d) {
     all = all.slice().sort((a, b) => best[a.type] - best[b.type] || typeRank(a.type) - typeRank(b.type) ||
       a.type.localeCompare(b.type) || hit(a) - hit(b) || a.name.localeCompare(b.name));
     matches = all.slice(0, MAX_RESULTS);
-    const active = !searching && (fBrand || fType || fGroup || fMp);
+    const active = !searching && (fBrand || fType || fGroup || fMp || fCh);
     count.innerHTML = esc((all.length > MAX_RESULTS
       ? 'Po shfaqen ' + MAX_RESULTS + ' nga ' + all.length + ' — shkruaj më shumë'
       : all.length + ' produkte') + info) +
